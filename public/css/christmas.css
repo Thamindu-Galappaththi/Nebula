@@ -1,0 +1,15 @@
+/* Christmas snowfall — login page only (1 Dec – 6 Jan) */
+#xmas-snow {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 9000;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #xmas-snow {
+        display: none;
+    }
+}
