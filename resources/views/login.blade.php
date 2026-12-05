@@ -83,6 +83,8 @@
             <p class="mb-0">&copy; {{ date('Y') }} Nebula Institute of Technology. All rights reserved.</p>
         </footer>
     </div>
+    @include('partials.christmas')
+    {{-- Remove the line above after the Christmas season --}}
 </body>
 
 </html>
