@@ -763,8 +763,6 @@ public function createPaymentPlan(Request $request)
         }
 
         return \DB::transaction(function () use ($request, $registration) {
-            $isFullPaymentPlan = $request->payment_plan_type === 'full';
-
             // ===== 1) Get fee definition =====
             // Prefer payment_plans; if missing (common for some certificate intakes),
             // fall back to intake fee fields so plan creation still works.
@@ -821,7 +819,7 @@ public function createPaymentPlan(Request $request)
             $pct = 0.0;
             $fixed = 0.0;
 
-            foreach (($isFullPaymentPlan ? ($request->discounts ?? []) : []) as $d) {
+            foreach (($request->discounts ?? []) as $d) {
                 $type = strtolower($d['discount_type'] ?? '');
                 $val  = (float)($d['discount_value'] ?? 0);
                 if ($type === 'percentage') $pct  += $val;
@@ -849,7 +847,7 @@ public function createPaymentPlan(Request $request)
 
             // ===== 3) Registration fee discount (wipe reg fee first, excess → first installment) =====
             $registrationFeeDiscountApplied = [];
-            if ($isFullPaymentPlan && $request->filled('registration_fee_discount')) {
+            if ($request->filled('registration_fee_discount')) {
                 $regDiscount = $request->registration_fee_discount;
 
                 $discountAmount = $regDiscount['discount_type'] === 'percentage'
@@ -909,22 +907,22 @@ public function createPaymentPlan(Request $request)
                 'slt_loan_years'    => $loanYears,
                 'total_amount'      => $totalFeeForDiscount, // local + reg
                 'final_amount'      => $T,
+                'discounts'         => $request->discounts ?? [],
+                'registration_fee_discount' => $request->registration_fee_discount,
                 'status'            => 'active',
             ]);
 
             // save discounts
             foreach (($request->discounts ?? []) as $d) {
-                if ($isFullPaymentPlan) {
-                    \App\Models\PaymentPlanDiscount::create([
-                        'payment_plan_id' => $plan->id,
-                        'discount_id'     => $d['discount_id'],
-                        'discount_type'   => $d['discount_type'],
-                        'discount_value'  => $d['discount_value'],
-                    ]);
-                }
+                \App\Models\PaymentPlanDiscount::create([
+                    'payment_plan_id' => $plan->id,
+                    'discount_id'     => $d['discount_id'],
+                    'discount_type'   => $d['discount_type'],
+                    'discount_value'  => $d['discount_value'],
+                ]);
             }
 
-            if ($isFullPaymentPlan && $request->filled('registration_fee_discount')) {
+            if ($request->filled('registration_fee_discount')) {
                 $regDiscount = $request->registration_fee_discount;
                 \App\Models\PaymentPlanDiscount::create([
                     'payment_plan_id' => $plan->id,
@@ -1023,7 +1021,7 @@ public function getExistingPaymentPlans(\Illuminate\Http\Request $request)
         }
 
         // fetch plans for the student (optionally for a specific course)
-        $plans = \App\Models\StudentPaymentPlan::with(['installments', 'discounts'])
+        $plans = \App\Models\StudentPaymentPlan::with(['installments'])
             ->where('student_id', $student->student_id)
             ->when($request->course_id, fn($q) => $q->where('course_id', $request->course_id))
             ->orderByDesc('created_at')
@@ -1049,6 +1047,18 @@ public function getExistingPaymentPlans(\Illuminate\Http\Request $request)
                 ];
             })->values();
 
+            $selectedDiscounts = $p->getRawOriginal('discounts');
+            if (is_string($selectedDiscounts)) {
+                $selectedDiscounts = json_decode($selectedDiscounts, true) ?: [];
+            } elseif (!is_array($selectedDiscounts)) {
+                $selectedDiscounts = [];
+            }
+
+            $selectedRegistrationDiscount = $p->getRawOriginal('registration_fee_discount');
+            if (is_string($selectedRegistrationDiscount)) {
+                $selectedRegistrationDiscount = json_decode($selectedRegistrationDiscount, true);
+            }
+
             return [
                 'payment_plan_id'   => $p->id,
                 'student_id'        => $student->student_id,
@@ -1064,6 +1074,8 @@ public function getExistingPaymentPlans(\Illuminate\Http\Request $request)
                 'slt_loan_start_installment' => $p->slt_loan_start_installment,
                 'slt_loan_years'    => $p->slt_loan_years,
                 'slt_receivable_effective_date' => optional($p->slt_receivable_effective_date)->format('Y-m-d'),
+                'selected_discounts' => $selectedDiscounts,
+                'selected_registration_fee_discount' => $selectedRegistrationDiscount,
                 'status'            => $p->status,
                 'installments'      => $inst,
             ];
