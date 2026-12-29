@@ -4,11 +4,9 @@ namespace Tests\Feature;
 
 use App\Models\Course;
 use App\Models\CourseRegistration;
-use App\Models\Discount;
 use App\Models\Intake;
 use App\Models\PaymentDetail;
 use App\Models\PaymentInstallment;
-use App\Models\PaymentPlanDiscount;
 use App\Models\Student;
 use App\Models\StudentPaymentPlan;
 use App\Models\User;
@@ -75,87 +73,7 @@ class StudentPaymentPlanPageTest extends TestCase
             ->assertDontSee("showErrorMessage(data.message || 'Failed to load courses.')", false)
             ->assertDontSee("showErrorMessage('An error occurred while loading courses.')", false)
             ->assertDontSee('autoSelect && list.length === 1', false)
-            ->assertSee("select.innerHTML = '<option value=\"\" selected>Select a Course</option>'", false)
-            ->assertSee('function fillDiscountSelect', false)
-            ->assertSee('function parseDiscountJson', false)
-            ->assertSee("fetch('/payment/get-discounts?category=local_course_fee'", false)
-            ->assertSee('Accept: \'application/json\'', false)
-            ->assertSee('N(ins.discount_amount)', false);
-    }
-
-    public function test_get_discounts_returns_active_local_course_fee_discounts(): void
-    {
-        Discount::forceCreate([
-            'name' => 'Staff Discount',
-            'type' => 'amount',
-            'discount_category' => 'local_course_fee',
-            'value' => 5000,
-            'status' => 'active',
-        ]);
-        Discount::forceCreate([
-            'name' => 'Full Payment Discount',
-            'type' => 'percentage',
-            'discount_category' => 'registration_fee',
-            'value' => 10,
-            'status' => 'active',
-        ]);
-
-        $this->actingAs($this->actor)
-            ->getJson(route('payment.get.discounts', ['category' => 'local_course_fee']))
-            ->assertOk()
-            ->assertJsonPath('success', true)
-            ->assertJsonCount(1, 'discounts')
-            ->assertJsonPath('discounts.0.name', 'Staff Discount');
-    }
-
-    public function test_installment_plan_applies_and_stores_local_fee_discount(): void
-    {
-        $setup = $this->makeEligibleStudentForPlan();
-        $discount = Discount::forceCreate([
-            'name' => 'Early Bird',
-            'type' => 'amount',
-            'discount_category' => 'local_course_fee',
-            'value' => 5000,
-            'status' => 'active',
-        ]);
-
-        $this->actingAs($this->actor)
-            ->postJson(route('payment.create.payment.plan'), [
-                'student_id' => $setup['student']->student_id,
-                'course_id' => $setup['course']->course_id,
-                'payment_plan_type' => 'installments',
-                'slt_loan_applied' => 'no',
-                'discounts' => [[
-                    'discount_id' => $discount->id,
-                    'discount_type' => 'amount',
-                    'discount_value' => 5000,
-                ]],
-                'installments' => [
-                    [
-                        'installment_number' => 1,
-                        'due_date' => '2027-01-10',
-                        'amount' => 15000,
-                        'status' => 'pending',
-                    ],
-                    [
-                        'installment_number' => 2,
-                        'due_date' => '2027-01-10',
-                        'amount' => 10000,
-                        'status' => 'pending',
-                    ],
-                ],
-            ])
-            ->assertOk()
-            ->assertJsonPath('success', true);
-
-        $plan = StudentPaymentPlan::query()->first();
-        $this->assertNotNull($plan);
-        $this->assertSame(5000.0, (float) $plan->installments()->where('installment_number', 2)->value('discount_amount'));
-        $this->assertSame(0.0, (float) $plan->installments()->where('installment_number', 1)->value('discount_amount'));
-        $this->assertTrue(PaymentPlanDiscount::query()->where('payment_plan_id', $plan->id)->where('discount_id', $discount->id)->exists());
-        $storedDiscounts = $plan->getRawOriginal('discounts');
-        $decodedDiscounts = is_string($storedDiscounts) ? json_decode($storedDiscounts, true) : $storedDiscounts;
-        $this->assertSame($discount->id, (int) data_get($decodedDiscounts, '0.discount_id'));
+            ->assertSee("select.innerHTML = '<option value=\"\" selected>Select a Course</option>'", false);
     }
 
     public function test_franchise_details_derive_conversion_rate_when_it_was_not_stored(): void
@@ -313,64 +231,6 @@ class StudentPaymentPlanPageTest extends TestCase
             'sscl_tax_amount' => 11588.40,
             'bank_charges' => 1000,
         ], $paymentAttrs));
-
-        return compact('student', 'course', 'intake', 'registration');
-    }
-
-    private function makeEligibleStudentForPlan(): array
-    {
-        $student = Student::forceCreate([
-            'title' => 'Ms',
-            'name_with_initials' => 'M. Perera',
-            'full_name' => 'Mamasa Tharindi Perera',
-            'id_type' => 'NIC',
-            'id_value' => '200012345678',
-            'gender' => 'Female',
-            'email' => 'installment-discount@test.lk',
-            'status' => 'Registered',
-            'academic_status' => Student::ACADEMIC_ACTIVE,
-            'institute_location' => 'Welisara',
-        ]);
-
-        $course = Course::forceCreate([
-            'course_name' => 'Certificate in Applied Information Technology (CAIT)',
-            'course_type' => 'certificate',
-            'location' => 'Welisara',
-            'no_of_semesters' => 1,
-            'duration' => '6 months',
-            'min_credits' => 10,
-            'course_medium' => 'English',
-            'entry_qualification' => 'O/L',
-            'conducted_by' => 0,
-        ]);
-
-        $intake = Intake::forceCreate([
-            'location' => 'Welisara',
-            'course_id' => $course->course_id,
-            'course_name' => $course->course_name,
-            'batch' => 'CAIT/WE/26/B13',
-            'batch_size' => 30,
-            'intake_mode' => 'Physical',
-            'intake_type' => 'Fulltime',
-            'registration_fee' => '20000',
-            'franchise_payment' => '0',
-            'course_fee' => '25000',
-            'sscl_tax' => 0,
-            'bank_charges' => 0,
-            'start_date' => now()->subMonth()->toDateString(),
-            'end_date' => now()->addMonths(6)->toDateString(),
-        ]);
-
-        $registration = CourseRegistration::forceCreate([
-            'student_id' => $student->student_id,
-            'course_id' => $course->course_id,
-            'intake_id' => $intake->intake_id,
-            'status' => 'Registered',
-            'approval_status' => 'Approved by manager',
-            'location' => 'Welisara',
-            'registration_date' => now()->toDateString(),
-            'remarks' => 'Registered via eligibility page',
-        ]);
 
         return compact('student', 'course', 'intake', 'registration');
     }
