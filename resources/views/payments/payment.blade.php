@@ -1810,106 +1810,111 @@ function showSpinner(show) {
     document.getElementById('spinner-overlay').style.display = show ? 'flex' : 'none';
 }
 
-// Load discounts from backend
-function loadDiscounts() {
-    // Prevent multiple simultaneous calls
-    if (window.isLoadingDiscounts) {
-        console.log('loadDiscounts already in progress, skipping...');
+function discountOptionLabel(discount) {
+    const numericValue = Number(discount.value) || 0;
+    if (discount.type === 'percentage') {
+        return `${discount.name} (${numericValue}%)`;
+    }
+    return `${discount.name} (LKR ${numericValue.toLocaleString()})`;
+}
+
+function fillDiscountSelect(select, discounts, emptyLabel) {
+    if (!select) {
         return;
     }
 
-    window.isLoadingDiscounts = true;
-    console.log('Loading discounts...');
+    const currentValue = String(select.value || '');
+    const emptyOption = document.createElement('option');
+    emptyOption.value = '';
+    emptyOption.textContent = emptyLabel;
 
-    // Load local course fee discounts for the first discount dropdown
-    fetch('/payment/get-discounts?category=local_course_fee', {
-        method: 'GET',
-        headers: {'Content-Type': 'application/json'}
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            // Update all discount selects with local course fee discounts only
-            const discountSelects = document.querySelectorAll('.discount-select');
-            discountSelects.forEach(select => {
-                // Store current selection before resetting
-                const currentValue = select.value;
-
-                // Only reset if the select is empty or has no options (first time loading)
-                if (!select.value || select.options.length <= 1) {
-                    select.innerHTML = '<option value="">No Discount</option>';
-
-                    data.discounts.forEach(discount => {
-                        const valueDisplay = discount.type === 'percentage' ?
-                            `${discount.name} (${discount.value}%)` :
-                            `${discount.name} (LKR ${discount.value.toLocaleString()})`;
-                        select.innerHTML += `<option value="${discount.id}" data-type="${discount.type}" data-value="${discount.value}">${valueDisplay}</option>`;
-                    });
-
-                    // Restore previous selection if it exists
-                    if (currentValue) {
-                        select.value = currentValue;
-                    }
-                }
-            });
-        } else {
-            console.error('Failed to load local course fee discounts:', data.message);
-        }
-    })
-    .catch(error => {
-        console.error('Error loading local course fee discounts:', error);
-    })
-    .finally(() => {
-        window.isLoadingDiscounts = false;
+    const options = [emptyOption];
+    (Array.isArray(discounts) ? discounts : []).forEach((discount) => {
+        const option = document.createElement('option');
+        option.value = String(discount.id);
+        option.textContent = discountOptionLabel(discount);
+        option.dataset.type = discount.type || '';
+        option.dataset.value = String(Number(discount.value) || 0);
+        options.push(option);
     });
 
-    // Load registration fee discounts for the registration fee dropdown
-    fetch('/payment/get-discounts?category=registration_fee', {
-        method: 'GET',
-        headers: {'Content-Type': 'application/json'}
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            // Load registration fee discounts
-            const registrationFeeDiscountSelect = document.getElementById('registration-fee-discount');
-            if (registrationFeeDiscountSelect) {
-                // Store current selection before resetting
-                const currentValue = registrationFeeDiscountSelect.value;
+    select.replaceChildren(...options);
+    if (currentValue && Array.from(select.options).some((option) => option.value === currentValue)) {
+        select.value = currentValue;
+    } else {
+        select.value = '';
+    }
+    syncCustomSelect(select);
+}
 
-                // Only reset if the select is empty or has no options (first time loading)
-                if (!registrationFeeDiscountSelect.value || registrationFeeDiscountSelect.options.length <= 1) {
-                    registrationFeeDiscountSelect.innerHTML = '<option value="">No Registration Fee Discount</option>';
-                    data.discounts.forEach(discount => {
-                        const valueDisplay = discount.type === 'percentage' ?
-                            `${discount.name} (${discount.value}%)` :
-                            `${discount.name} (LKR ${discount.value.toLocaleString()})`;
-                        const option = document.createElement('option');
-                        option.value = discount.id;
-                        option.textContent = valueDisplay;
-                        option.dataset.type = discount.type;
-                        option.dataset.value = discount.value;
-                        registrationFeeDiscountSelect.appendChild(option);
-                    });
+function parseDiscountJson(response) {
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('application/json')) {
+        throw new Error('Discount list did not return JSON');
+    }
+    return response.json();
+}
 
-                    // Restore previous selection if it exists
-                    if (currentValue) {
-                        registrationFeeDiscountSelect.value = currentValue;
-                    }
-                }
+function discountRequestHeaders() {
+    return {
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
+    };
+}
+
+// Load discounts from backend
+function loadDiscounts() {
+    if (window.discountLoadPromise) {
+        return window.discountLoadPromise;
+    }
+
+    window.discountLoadPromise = Promise.all([
+        fetch('/payment/get-discounts?category=local_course_fee', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: discountRequestHeaders(),
+        }).then(parseDiscountJson),
+        fetch('/payment/get-discounts?category=registration_fee', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: discountRequestHeaders(),
+        }).then(parseDiscountJson),
+    ])
+        .then(([localData, registrationData]) => {
+            if (localData && localData.success) {
+                window.localCourseFeeDiscounts = localData.discounts || [];
+                document.querySelectorAll('.discount-select').forEach((select) => {
+                    fillDiscountSelect(select, window.localCourseFeeDiscounts, 'No Discount');
+                });
+            } else {
+                console.error('Failed to load local course fee discounts:', localData && localData.message);
             }
-        } else {
-            console.error('Failed to load registration fee discounts:', data.message);
-        }
 
-        autoSelectFullPaymentDiscount();
-    })
-    .catch(error => {
-        console.error('Error loading registration fee discounts:', error);
-    })
-    .finally(() => {
-        window.isLoadingDiscounts = false;
-    });
+            if (registrationData && registrationData.success) {
+                window.registrationFeeDiscounts = registrationData.discounts || [];
+                fillDiscountSelect(
+                    document.getElementById('registration-fee-discount'),
+                    window.registrationFeeDiscounts,
+                    'No Registration Fee Discount'
+                );
+            } else {
+                console.error('Failed to load registration fee discounts:', registrationData && registrationData.message);
+            }
+
+            autoSelectFullPaymentDiscount();
+            if (window.currentStudentData && typeof calculateAndDisplayInstallments === 'function') {
+                calculateAndDisplayInstallments();
+            }
+        })
+        .catch((error) => {
+            console.error('Error loading discounts:', error);
+        })
+        .finally(() => {
+            window.discountLoadPromise = null;
+        });
+
+    return window.discountLoadPromise;
 }
 
 function autoSelectFullPaymentDiscount() {
@@ -1921,7 +1926,12 @@ function autoSelectFullPaymentDiscount() {
     }
 
     if (planType !== 'full') {
-        registrationFeeDiscountSelect.value = '';
+        const selected = registrationFeeDiscountSelect.options[registrationFeeDiscountSelect.selectedIndex];
+        const label = (selected?.textContent || '').trim().toLowerCase();
+        if (label.includes('full payment discount')) {
+            registrationFeeDiscountSelect.value = '';
+            syncCustomSelect(registrationFeeDiscountSelect);
+        }
         return;
     }
 
@@ -1933,6 +1943,7 @@ function autoSelectFullPaymentDiscount() {
 
     if (fullPaymentOption) {
         registrationFeeDiscountSelect.value = fullPaymentOption.value;
+        syncCustomSelect(registrationFeeDiscountSelect);
         calculateFinalAmount();
 
         if (window.currentStudentData) {
@@ -2490,6 +2501,8 @@ if (registrationFeeDiscountSelect && registrationFeeDiscountSelect.value && disc
       if (ins.registration_fee_discount_applied > 0) {
         discountText += ` (${ins.registration_fee_discount_note || 'Reg. Fee Excess'})`;
       }
+    } else if (N(ins.discount_amount) > 0) {
+      discountText = `LKR ${fmt(ins.discount_amount)}`;
     }
 
     let finalAmount = ins.discountedAmount;
@@ -2835,6 +2848,86 @@ function loadExistingPaymentPlans(studentNic, courseId) {
 }
 
 
+function resetLocalDiscountSelects() {
+    const container = document.getElementById('discounts-container');
+    if (!container) {
+        return [];
+    }
+
+    container.innerHTML = `
+        <div class="discount-item mb-2">
+            <select class="form-select discount-select" name="discounts[]">
+                <option value="">No Discount</option>
+            </select>
+        </div>
+    `;
+    const select = container.querySelector('.discount-select');
+    fillDiscountSelect(select, window.localCourseFeeDiscounts || [], 'No Discount');
+    return [select];
+}
+
+function restorePlanDiscounts(planMeta) {
+    const localDiscounts = Array.isArray(planMeta?.selected_discounts) ? planMeta.selected_discounts : [];
+    const registrationDiscount = planMeta?.selected_registration_fee_discount || null;
+
+    const apply = function () {
+        const selects = resetLocalDiscountSelects();
+        const container = document.getElementById('discounts-container');
+
+        localDiscounts.forEach((discount, index) => {
+            let select = selects[index];
+            if (!select && container) {
+                const item = document.createElement('div');
+                item.className = 'discount-item mb-2 d-flex align-items-center';
+                item.innerHTML = `
+                    <select class="form-select discount-select me-2" name="discounts[]">
+                        <option value="">No Discount</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-outline-danger remove-discount-btn">
+                        <i class="ti ti-trash"></i>
+                    </button>
+                `;
+                container.appendChild(item);
+                select = item.querySelector('.discount-select');
+                fillDiscountSelect(select, window.localCourseFeeDiscounts || [], 'No Discount');
+                item.querySelector('.remove-discount-btn')?.addEventListener('click', function () {
+                    container.removeChild(item);
+                    calculateFinalAmount();
+                    if (window.currentStudentData) {
+                        calculateAndDisplayInstallments();
+                    }
+                });
+            }
+            if (select && discount?.discount_id) {
+                select.value = String(discount.discount_id);
+                syncCustomSelect(select);
+            }
+        });
+
+        const registrationSelect = document.getElementById('registration-fee-discount');
+        if (registrationSelect) {
+            fillDiscountSelect(registrationSelect, window.registrationFeeDiscounts || [], 'No Registration Fee Discount');
+            registrationSelect.value = registrationDiscount?.discount_id ? String(registrationDiscount.discount_id) : '';
+            syncCustomSelect(registrationSelect);
+        }
+
+        if (typeof calculateFinalAmount === 'function') {
+            calculateFinalAmount();
+        }
+        if (window.currentStudentData && typeof calculateAndDisplayInstallments === 'function') {
+            calculateAndDisplayInstallments();
+        } else if (Array.isArray(window.baseInstallments) && typeof displayInstallments === 'function') {
+            displayInstallments(window.baseInstallments);
+        }
+    };
+
+    if (typeof loadDiscounts === 'function') {
+        Promise.resolve(loadDiscounts()).finally(apply);
+        return;
+    }
+    apply();
+}
+
 // Attach a single delegated handler for "Load to editor" buttons
 function attachLoadToEditorHandler() {
   const tbody = document.getElementById('existingPaymentPlansTableBody');
@@ -2866,6 +2959,8 @@ function attachLoadToEditorHandler() {
       planTypeSel.value = 'installments';
       planTypeSel.dispatchEvent(new Event('change', { bubbles: true }));
     }
+
+    restorePlanDiscounts(planMeta);
 
     const sltLoanApplied = document.getElementById('slt-loan-applied');
     const sltLoanAmount = document.getElementById('slt-loan-amount');
@@ -2899,6 +2994,7 @@ function attachLoadToEditorHandler() {
       final_amount: Number(i.final_amount ?? i.amount ?? 0),
       status: i.status || 'pending'
     }));
+    window.baseInstallments = rows;
 
     // Render into the editor table
     if (typeof displayInstallments === 'function') {
@@ -3115,9 +3211,6 @@ function calculateAndDisplayInstallments() {
 function calculateFinalAmount() {
     const totalAmount = getDiscountBaseAmount();
     const discountSelects = document.querySelectorAll('.discount-select');
-    const planType = document.getElementById('payment-plan-type')?.value;
-    const isFullPaymentPlan = planType === 'full';
-
     const sltLoanDropdown = document.getElementById('slt-loan-applied');
     const sltLoanApplied = sltLoanDropdown ? sltLoanDropdown.value : 'no';
 
@@ -3133,21 +3226,19 @@ function calculateFinalAmount() {
     let breakdownSteps = [`<strong>Base Total (Course Fee + Registration Fee):</strong> LKR ${totalAmount.toLocaleString()}`];
 
     // ===== Normal discounts =====
-    if (isFullPaymentPlan) {
-        discountSelects.forEach((select) => {
-            if (select.value) {
-                const selectedOption = select.options[select.selectedIndex];
-                const discountType = selectedOption.dataset.type;
-                const discountValue = parseFloat(selectedOption.dataset.value);
+    discountSelects.forEach((select) => {
+        if (select.value) {
+            const selectedOption = select.options[select.selectedIndex];
+            const discountType = selectedOption.dataset.type;
+            const discountValue = parseFloat(selectedOption.dataset.value);
 
-                if (discountType === 'percentage') {
-                    totalDiscountPercentage += discountValue;
-                } else if (discountType === 'amount') {
-                    totalDiscountAmount += discountValue;
-                }
+            if (discountType === 'percentage') {
+                totalDiscountPercentage += discountValue;
+            } else if (discountType === 'amount') {
+                totalDiscountAmount += discountValue;
             }
-        });
-    }
+        }
+    });
 
     if (totalDiscountPercentage > 0) {
         const pctReduction = finalAmount * totalDiscountPercentage / 100;
@@ -3162,7 +3253,7 @@ function calculateFinalAmount() {
 
     // ===== Registration Fee Discount =====
     const registrationFeeDiscountSelect = document.getElementById('registration-fee-discount');
-    if (isFullPaymentPlan && registrationFeeDiscountSelect && registrationFeeDiscountSelect.value) {
+    if (registrationFeeDiscountSelect && registrationFeeDiscountSelect.value) {
         const selectedOption = registrationFeeDiscountSelect.options[registrationFeeDiscountSelect.selectedIndex];
         const discountType = selectedOption.dataset.type;
         const discountValue = parseFloat(selectedOption.dataset.value || 0);
@@ -3431,23 +3522,21 @@ function createPaymentPlan() {
 
       // collect discounts
     const selectedDiscounts = [];
-    if (planType === 'full') {
-        discountSelects.forEach((select) => {
-            if (select.value) {
-                const opt = select.options[select.selectedIndex];
-                selectedDiscounts.push({
-                    discount_id: parseInt(select.value, 10),
-                    discount_type: opt.dataset.type,
-                    discount_value: parseFloat(opt.dataset.value || '0')
-                });
-            }
-        });
-    }
+    discountSelects.forEach((select) => {
+        if (select.value) {
+            const opt = select.options[select.selectedIndex];
+            selectedDiscounts.push({
+                discount_id: parseInt(select.value, 10),
+                discount_type: opt.dataset.type,
+                discount_value: parseFloat(opt.dataset.value || '0')
+            });
+        }
+    });
 
     // collect registration fee discount
     const registrationFeeDiscountSelect = document.getElementById('registration-fee-discount');
     let registrationFeeDiscount = null;
-    if (planType === 'full' && registrationFeeDiscountSelect && registrationFeeDiscountSelect.value) {
+    if (registrationFeeDiscountSelect && registrationFeeDiscountSelect.value) {
         const opt = registrationFeeDiscountSelect.options[registrationFeeDiscountSelect.selectedIndex];
         registrationFeeDiscount = {
             discount_id: parseInt(registrationFeeDiscountSelect.value, 10),
@@ -4979,13 +5068,9 @@ document.addEventListener('DOMContentLoaded', function() {
         const discountItem = document.createElement('div');
         discountItem.className = 'discount-item mb-2 d-flex align-items-center';
 
-        // Get the first discount select to clone its options
-        const firstSelect = document.querySelector('.discount-select');
-        const options = firstSelect.innerHTML;
-
         discountItem.innerHTML = `
             <select class="form-select discount-select me-2" name="discounts[]">
-                ${options}
+                <option value="">No Discount</option>
             </select>
             <button type="button" class="btn btn-sm btn-outline-danger remove-discount-btn">
                 <i class="ti ti-trash"></i>
@@ -4993,6 +5078,11 @@ document.addEventListener('DOMContentLoaded', function() {
         `;
 
         container.appendChild(discountItem);
+        fillDiscountSelect(
+            discountItem.querySelector('.discount-select'),
+            window.localCourseFeeDiscounts || [],
+            'No Discount'
+        );
 
         // Add event listener to remove button
         discountItem.querySelector('.remove-discount-btn').addEventListener('click', function() {
